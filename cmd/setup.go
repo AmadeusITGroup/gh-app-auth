@@ -286,6 +286,8 @@ func setupGitHubApp(
 				if err := moveFallbackEntriesToKeyring(cfg, app.Name); err != nil {
 					return nil, err
 				}
+			} else if useKeyring {
+				moveKeyringEntriesToFallback(cfg, app.Name, app.PrivateKeyPath)
 			}
 		} else {
 			app.PrivateKeySource = firstApp.PrivateKeySource
@@ -665,6 +667,21 @@ func moveFallbackEntriesToKeyring(cfg *config.Config, appName string) error {
 		}
 	}
 	return nil
+}
+
+// moveKeyringEntriesToFallback points saved entries of the app that use the
+// keyring at the filesystem fallback file. It is the reverse of
+// moveFallbackEntriesToKeyring: when the keyring was unavailable and the new
+// key went to the fallback file, entries kept from an earlier setup would
+// still read the old key from the keyring.
+func moveKeyringEntriesToFallback(cfg *config.Config, appName, fallbackPath string) {
+	for i := range cfg.GitHubApps {
+		entry := &cfg.GitHubApps[i]
+		if entry.Name == appName && entry.PrivateKeySource == config.PrivateKeySourceKeyring {
+			entry.PrivateKeySource = config.PrivateKeySourceFilesystem
+			entry.PrivateKeyPath = fallbackPath
+		}
+	}
 }
 
 // configureAppStorage configures the storage for the GitHub App's private key

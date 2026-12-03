@@ -1386,6 +1386,67 @@ func TestSetupGitHubApp_KeyringBecomesAvailable(t *testing.T) {
 	}
 }
 
+func TestSetupGitHubApp_KeyringBecomesUnavailable(t *testing.T) {
+	keyring.MockInit()
+	defer keyring.MockInitWithError(nil)
+
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("GH_APP_AUTH_CONFIG", filepath.Join(t.TempDir(), "config.yml"))
+	oldKey := generateTestRSAKey(t)
+	newKey := generateTestRSAKey(t)
+
+	setup := func(installationID int64, key string) {
+		t.Helper()
+		t.Setenv("GH_APP_PRIVATE_KEY", key)
+		cfg, err := config.LoadOrCreate()
+		if err != nil {
+			t.Fatalf("config.LoadOrCreate() error = %v", err)
+		}
+		if _, err := setupGitHubApp(
+			cfg, 123456, "", "", "Test App", installationID,
+			[]string{"github.com/org/*"}, 5, true, false, true,
+		); err != nil {
+			t.Fatalf("setupGitHubApp(installation %d) error = %v", installationID, err)
+		}
+	}
+
+	// Installation 1 is saved with its key in the keyring. Later the keyring
+	// is unavailable and installation 2 is set up with a new key, which goes
+	// to the fallback file. Both entries share the app's key and must read
+	// the new one.
+	setup(1, oldKey)
+	keyring.MockInitWithError(errors.New("keyring unavailable"))
+	setup(2, newKey)
+
+	saved, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load() error = %v", err)
+	}
+	if len(saved.GitHubApps) != 2 {
+		t.Fatalf("saved %d apps, want 2", len(saved.GitHubApps))
+	}
+
+	// Read with a working keyring that still holds the old key, as when it
+	// was only unavailable for a while.
+	keyring.MockInit()
+	if err := keyring.Set("gh-app-auth:Test App", "private_key", oldKey); err != nil {
+		t.Fatalf("keyring.Set() error = %v", err)
+	}
+	secretMgr := secrets.NewManager(filepath.Join(homeDir, ".config", "gh", "extensions", "gh-app-auth"))
+	for _, app := range saved.GitHubApps {
+		key, err := app.GetPrivateKey(secretMgr)
+		if err != nil {
+			t.Errorf("installation %d: GetPrivateKey() error = %v", app.InstallationID, err)
+			continue
+		}
+		if key != newKey {
+			t.Errorf("installation %d: GetPrivateKey() returned the old key", app.InstallationID)
+		}
+	}
+}
+
 func TestSetupGitHubApp_ConfigSaveFailsAfterKeyringStore(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("file permissions do not block writes on Windows")
