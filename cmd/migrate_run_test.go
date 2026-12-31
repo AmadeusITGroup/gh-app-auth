@@ -1,12 +1,15 @@
 package cmd
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/AmadeusITGroup/gh-app-auth/pkg/config"
 	"github.com/AmadeusITGroup/gh-app-auth/pkg/secrets"
+	"github.com/zalando/go-keyring"
 	"gopkg.in/yaml.v3"
 )
 
@@ -326,5 +329,90 @@ func TestPerformMigration(t *testing.T) {
 	}
 	if migrated != 1 {
 		t.Errorf("performMigration() migrated = %d, want 1", migrated)
+	}
+}
+
+func TestPerformMigration_SharedKeyFile(t *testing.T) {
+	keyring.MockInit()
+	defer keyring.MockInitWithError(nil)
+
+	tempDir := t.TempDir()
+	keyPath := filepath.Join(tempDir, "test-key.pem")
+	if err := os.WriteFile(keyPath, []byte(generateTestRSAKey(t)), 0600); err != nil {
+		t.Fatalf("Failed to write test key: %v", err)
+	}
+
+	// One app set up for two organizations: two installations, one key file
+	cfg := &config.Config{Version: "1.0"}
+	for _, installationID := range []int64{111, 222} {
+		cfg.GitHubApps = append(cfg.GitHubApps, config.GitHubApp{
+			Name:             "Shared App",
+			ClientID:         "Iv1.Shared",
+			InstallationID:   installationID,
+			PrivateKeySource: config.PrivateKeySourceFilesystem,
+			PrivateKeyPath:   keyPath,
+		})
+	}
+
+	migrated, failed := performMigration(cfg, cfg.GitHubApps, secrets.NewManager(tempDir), storageKeyring, true)
+	if migrated != 2 || failed != 0 {
+		t.Errorf("performMigration() = %d migrated, %d failed, want 2 and 0", migrated, failed)
+	}
+	for _, app := range cfg.GitHubApps {
+		if app.PrivateKeySource != config.PrivateKeySourceKeyring {
+			t.Errorf("Installation %d uses %q, want keyring", app.InstallationID, app.PrivateKeySource)
+		}
+	}
+	if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
+		t.Errorf("Key file should be removed once every installation is migrated, got %v", err)
+	}
+}
+
+func TestPerformMigration_SharedFallbackFile(t *testing.T) {
+	keyring.MockInit()
+	defer keyring.MockInitWithError(nil)
+
+	secretMgr := secrets.NewManager(t.TempDir())
+	keyPath := secretMgr.FilesystemPath("Shared App", secrets.SecretTypePrivateKey)
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0700); err != nil {
+		t.Fatalf("Failed to create key directory: %v", err)
+	}
+	if err := os.WriteFile(keyPath, []byte("stored-key"), 0600); err != nil {
+		t.Fatalf("Failed to write key file: %v", err)
+	}
+
+	// Two installations set up while no keyring was available
+	cfg := &config.Config{Version: "1.0"}
+	for _, installationID := range []int64{111, 222} {
+		cfg.GitHubApps = append(cfg.GitHubApps, config.GitHubApp{
+			Name:             "Shared App",
+			ClientID:         "Iv1.Shared",
+			InstallationID:   installationID,
+			PrivateKeySource: config.PrivateKeySourceFilesystem,
+			PrivateKeyPath:   keyPath,
+		})
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("Failed to create pipe: %v", err)
+	}
+	oldStdout := os.Stdout
+	os.Stdout = w
+	migrated, failed := performMigration(cfg, cfg.GitHubApps, secretMgr, storageKeyring, true)
+	os.Stdout = oldStdout
+	w.Close()
+	output, _ := io.ReadAll(r)
+
+	if migrated != 2 || failed != 0 {
+		t.Errorf("performMigration() = %d migrated, %d failed, want 2 and 0", migrated, failed)
+	}
+	if strings.Contains(string(output), "kept as fallback") || strings.Contains(string(output), "Warning") {
+		t.Errorf("Fallback file is gone, but the output says otherwise:\n%s", output)
+	}
+	for _, app := range cfg.GitHubApps {
+		if key, err := app.GetPrivateKey(secretMgr); err != nil || key != "stored-key" {
+			t.Errorf("Installation %d lost its key: got %q, error %v", app.InstallationID, key, err)
+		}
 	}
 }

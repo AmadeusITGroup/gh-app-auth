@@ -254,8 +254,9 @@ func performMigration(
 			continue
 		}
 
-		// Migrate based on target storage
-		if err := migrateAppToStorage(app, secretMgr, privateKey, storage, force); err != nil {
+		// Migrate based on target storage, keeping a key file that another app still reads
+		removeKeyFile := force && !keyFileInUse(cfg.GitHubApps, i)
+		if err := migrateAppToStorage(app, secretMgr, privateKey, storage, removeKeyFile); err != nil {
 			fmt.Printf("    ❌ %v\n", err)
 			failed++
 			continue
@@ -265,6 +266,17 @@ func performMigration(
 	}
 
 	return migrated, failed
+}
+
+// keyFileInUse checks if another app still reads the key file of the app at index
+func keyFileInUse(apps []config.GitHubApp, index int) bool {
+	for i := range apps {
+		if i != index && apps[i].PrivateKeySource == config.PrivateKeySourceFilesystem &&
+			apps[i].PrivateKeyPath == apps[index].PrivateKeyPath {
+			return true
+		}
+	}
+	return false
 }
 
 // needsMigration checks if an app needs migration
@@ -317,6 +329,13 @@ func migrateToFilesystem(app *config.GitHubApp) error {
 
 // handleOriginalKeyFile handles the original key file based on force flag
 func handleOriginalKeyFile(app *config.GitHubApp, force bool) {
+	// The file may be gone already: storing the key in the keyring removes the fallback file
+	if path, err := expandPath(app.PrivateKeyPath); err == nil {
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			return
+		}
+	}
+
 	if force && app.PrivateKeyPath != "" {
 		if err := os.Remove(app.PrivateKeyPath); err != nil {
 			fmt.Printf("    ⚠️  Warning: Failed to remove original key file: %v\n", err)

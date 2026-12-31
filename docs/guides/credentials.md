@@ -240,8 +240,9 @@ gh app-auth remove --pat-name 'Bitbucket PAT'
 gh app-auth gitconfig --clean
 ```
 
-`remove` deletes the configuration entry and the secrets gh-app-auth manages for it. It does **not**
-delete a key file you supplied with `--key-file`; delete that yourself if it should not remain.
+`remove` deletes the configuration entry and the secrets gh-app-auth manages for it. A stored private key
+that another entry with the same name still uses is kept until the last of them is removed. `remove` does
+**not** delete a key file you supplied with `--key-file`; delete that yourself if it should not remain.
 `gitconfig --clean` removes every helper entry gh-app-auth wrote, for all credentials, so run
 `gitconfig --sync` afterwards if some credentials remain.
 

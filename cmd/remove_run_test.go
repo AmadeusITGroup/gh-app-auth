@@ -1,11 +1,15 @@
 package cmd
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/AmadeusITGroup/gh-app-auth/pkg/config"
+	"github.com/AmadeusITGroup/gh-app-auth/pkg/secrets"
+	"github.com/zalando/go-keyring"
 	"gopkg.in/yaml.v3"
 )
 
@@ -331,5 +335,160 @@ func TestRemoveRun_ConflictingFlagsWithClientID(t *testing.T) {
 	err := cmd.Execute()
 	if err == nil {
 		t.Error("Expected error for conflicting flags")
+	}
+}
+
+func TestRemoveSingleApp_SharedKey(t *testing.T) {
+	keyring.MockInit()
+	defer keyring.MockInitWithError(nil)
+
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("GH_APP_AUTH_CONFIG", filepath.Join(homeDir, "config.yml"))
+
+	// One app set up for two organizations: two installations, one stored key
+	cfg := &config.Config{
+		Version: "1.0",
+		GitHubApps: []config.GitHubApp{
+			{
+				Name:             "Shared App",
+				ClientID:         "Iv1.Shared",
+				InstallationID:   111,
+				Patterns:         []string{"github.com/org-a/"},
+				PrivateKeySource: config.PrivateKeySourceKeyring,
+			},
+			{
+				Name:             "Shared App",
+				ClientID:         "Iv1.Shared",
+				InstallationID:   222,
+				Patterns:         []string{"github.com/org-b/"},
+				PrivateKeySource: config.PrivateKeySourceKeyring,
+			},
+		},
+	}
+	secretMgr := secrets.NewManager(filepath.Join(homeDir, ".config", "gh", "extensions", "gh-app-auth"))
+	if _, err := cfg.GitHubApps[0].SetPrivateKey(secretMgr, "test-key"); err != nil {
+		t.Fatalf("Failed to store key: %v", err)
+	}
+
+	if err := removeSingleApp(cfg, 0, "Iv1.Shared", true); err != nil {
+		t.Fatalf("Failed to remove the first installation: %v", err)
+	}
+	if len(cfg.GitHubApps) != 1 || cfg.GitHubApps[0].InstallationID != 222 {
+		t.Fatalf("Expected only installation 222 to remain, got %+v", cfg.GitHubApps)
+	}
+	last := cfg.GitHubApps[0]
+	if key, err := last.GetPrivateKey(secretMgr); err != nil || key != "test-key" {
+		t.Errorf("Remaining installation lost its key: got %q, error %v", key, err)
+	}
+
+	if err := removeSingleApp(cfg, 0, "Iv1.Shared", true); err != nil {
+		t.Fatalf("Failed to remove the last installation: %v", err)
+	}
+	if last.HasPrivateKey(secretMgr) {
+		t.Error("Key should be deleted with the last installation")
+	}
+}
+
+func TestRemoveSingleApp_SameNameKeyFile(t *testing.T) {
+	const fallbackDir = ".config/gh/extensions/gh-app-auth"
+	const fallbackFile = fallbackDir + "/secrets/Shared App.private_key"
+
+	tests := []struct {
+		name     string
+		keyFile  string // key file of the entry that stays, below the home directory
+		tilde    bool   // the config names it with ~
+		gone     bool   // the file no longer exists
+		noSource bool   // the config has no private_key_source
+		wantKept bool
+		wantKey  string // key the entry that stays reads afterwards
+	}{
+		{name: "own key file", keyFile: "own.pem", wantKey: "file-key"},
+		{name: "fallback file", keyFile: fallbackFile, wantKept: true, wantKey: "file-key"},
+		{name: "fallback file with tilde", keyFile: fallbackFile, tilde: true, wantKept: true, wantKey: "file-key"},
+		{name: "fallback file gone", keyFile: fallbackFile, gone: true, wantKept: true, wantKey: "stored-key"},
+		{
+			name: "fallback file gone, with tilde", keyFile: fallbackFile, tilde: true, gone: true,
+			wantKept: true, wantKey: "stored-key",
+		},
+		{name: "fallback file without source", keyFile: fallbackFile, noSource: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keyring.MockInit()
+			defer keyring.MockInitWithError(nil)
+
+			homeDir := t.TempDir()
+			t.Setenv("HOME", homeDir)
+			t.Setenv("USERPROFILE", homeDir)
+			t.Setenv("GH_APP_AUTH_CONFIG", filepath.Join(homeDir, "config.yml"))
+
+			keyFile := filepath.Join(homeDir, tt.keyFile)
+			keyPath := keyFile
+			if tt.tilde {
+				keyPath = "~/" + tt.keyFile
+			}
+			cfg := &config.Config{
+				Version: "1.0",
+				GitHubApps: []config.GitHubApp{
+					{
+						Name:             "Shared App",
+						ClientID:         "Iv1.Shared",
+						InstallationID:   111,
+						Patterns:         []string{"github.com/org-a/"},
+						PrivateKeySource: config.PrivateKeySourceKeyring,
+					},
+					{
+						Name:             "Shared App",
+						ClientID:         "Iv1.Shared",
+						InstallationID:   222,
+						Patterns:         []string{"github.com/org-b/"},
+						PrivateKeySource: config.PrivateKeySourceFilesystem,
+						PrivateKeyPath:   keyPath,
+					},
+				},
+			}
+			secretMgr := secrets.NewManager(filepath.Join(homeDir, fallbackDir))
+			if _, err := cfg.GitHubApps[0].SetPrivateKey(secretMgr, "stored-key"); err != nil {
+				t.Fatalf("Failed to store key: %v", err)
+			}
+			if err := os.MkdirAll(filepath.Dir(keyFile), 0700); err != nil {
+				t.Fatalf("Failed to create key directory: %v", err)
+			}
+			if !tt.gone {
+				if err := os.WriteFile(keyFile, []byte("file-key"), 0600); err != nil {
+					t.Fatalf("Failed to write key file: %v", err)
+				}
+			}
+			if tt.noSource {
+				cfg.GitHubApps[1].PrivateKeySource = ""
+			}
+
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatalf("Failed to create pipe: %v", err)
+			}
+			oldStdout := os.Stdout
+			os.Stdout = w
+			err = removeSingleApp(cfg, 0, "Iv1.Shared", true)
+			os.Stdout = oldStdout
+			w.Close()
+			output, _ := io.ReadAll(r)
+			if err != nil {
+				t.Fatalf("Failed to remove the keyring entry: %v", err)
+			}
+
+			_, _, err = secretMgr.Get("Shared App", secrets.SecretTypePrivateKey)
+			if kept := err == nil; kept != tt.wantKept {
+				t.Errorf("Stored key kept = %v, want %v", kept, tt.wantKept)
+			}
+			if kept := strings.Contains(string(output), "Private key kept"); kept != tt.wantKept {
+				t.Errorf("Kept message shown = %v, want %v, output:\n%s", kept, tt.wantKept, output)
+			}
+			if key, err := cfg.GitHubApps[0].GetPrivateKey(secretMgr); key != tt.wantKey {
+				t.Errorf("Remaining entry reads key %q, want %q, error %v", key, tt.wantKey, err)
+			}
+		})
 	}
 }

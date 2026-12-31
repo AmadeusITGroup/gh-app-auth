@@ -195,6 +195,8 @@ func TestGitHubApp_GetPrivateKey_FilesystemFileMissing(t *testing.T) {
 	defer keyring.MockInitWithError(nil)
 
 	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+	t.Setenv("USERPROFILE", tempDir)
 	secretMgr := secrets.NewManager(tempDir)
 	if err := keyring.Set("gh-app-auth:test-app", string(secrets.SecretTypePrivateKey), "keyring-key"); err != nil {
 		t.Fatalf("Failed to set in keyring: %v", err)
@@ -209,6 +211,11 @@ func TestGitHubApp_GetPrivateKey_FilesystemFileMissing(t *testing.T) {
 		{
 			name: "secrets manager fallback file reads the keyring",
 			path: secretMgr.FilesystemPath("test-app", secrets.SecretTypePrivateKey),
+			want: "keyring-key",
+		},
+		{
+			name: "secrets manager fallback file with tilde reads the keyring",
+			path: "~/secrets/test-app.private_key",
 			want: "keyring-key",
 		},
 		{
