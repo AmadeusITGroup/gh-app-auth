@@ -270,13 +270,16 @@ func performAppRemoval(cfg *config.Config, appIndex int, appToRemove config.GitH
 	configDir := filepath.Join(homeDir, ".config", "gh", "extensions", "gh-app-auth")
 	secretMgr := secrets.NewManager(configDir)
 
-	// Delete private key from secure storage
-	if err := appToRemove.DeletePrivateKey(secretMgr); err != nil {
-		fmt.Printf("⚠️  Warning: failed to delete private key from storage: %v\n", err)
-	}
-
 	// Remove the app from configuration
 	cfg.GitHubApps = append(cfg.GitHubApps[:appIndex], cfg.GitHubApps[appIndex+1:]...)
+
+	// Delete private key from secure storage, unless another installation still uses it
+	keyInUse := storedKeyInUse(cfg.GitHubApps, appToRemove.Name, secretMgr)
+	if !keyInUse {
+		if err := appToRemove.DeletePrivateKey(secretMgr); err != nil {
+			fmt.Printf("⚠️  Warning: failed to delete private key from storage: %v\n", err)
+		}
+	}
 
 	// Save configuration
 	if err := cfg.Save(); err != nil {
@@ -289,8 +292,23 @@ func performAppRemoval(cfg *config.Config, appIndex int, appToRemove config.GitH
 	}
 
 	fmt.Printf("✅ Successfully removed GitHub App '%s' (ID: %s)\n", appToRemove.Name, appToRemove.GetIdentifier())
-	fmt.Printf("   🗑️  Private key deleted from secure storage\n")
+	if keyInUse {
+		fmt.Printf("   📝 Private key kept: another entry named '%s' uses it\n", appToRemove.Name)
+	} else {
+		fmt.Printf("   🗑️  Private key deleted from secure storage\n")
+	}
 	return nil
+}
+
+// storedKeyInUse checks if an app uses the private key stored under this name.
+// Installations of one app share the name, and so the stored key.
+func storedKeyInUse(apps []config.GitHubApp, name string, secretMgr *secrets.Manager) bool {
+	for i := range apps {
+		if apps[i].Name == name && apps[i].UsesStoredKey(secretMgr) {
+			return true
+		}
+	}
+	return false
 }
 
 // confirmAllAppsRemoval prompts the user to confirm removal of all apps

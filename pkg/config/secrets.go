@@ -116,11 +116,21 @@ func (app *GitHubApp) HasPrivateKey(secretMgr *secrets.Manager) bool {
 	}
 }
 
+// UsesStoredKey reports whether the app uses the private key that the secrets
+// manager stores under its name, and not a key file of its own.
+func (app *GitHubApp) UsesStoredKey(secretMgr *secrets.Manager) bool {
+	return app.PrivateKeySource == PrivateKeySourceKeyring ||
+		(app.PrivateKeySource == PrivateKeySourceFilesystem && app.usesFallbackFile(secretMgr))
+}
+
 // usesFallbackFile reports whether a filesystem entry points at the secrets
 // manager's fallback file. Storing the key in the keyring removes that file,
 // so an entry can still point at it when saving the updated config failed;
 // its key is then read from the keyring.
 func (app *GitHubApp) usesFallbackFile(secretMgr *secrets.Manager) bool {
-	return secretMgr != nil && app.PrivateKeyPath != "" &&
-		app.PrivateKeyPath == secretMgr.FilesystemPath(app.Name, secrets.SecretTypePrivateKey)
+	if secretMgr == nil || app.PrivateKeyPath == "" {
+		return false
+	}
+	path, err := expandPath(app.PrivateKeyPath)
+	return err == nil && path == secretMgr.FilesystemPath(app.Name, secrets.SecretTypePrivateKey)
 }
