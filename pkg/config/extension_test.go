@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -172,6 +173,38 @@ func TestSave(t *testing.T) {
 			t.Error("Config does not contain expected content")
 		}
 	})
+
+	for _, name := range []string{"config.yml", "config.yaml", "config.json", "config.JSON", "config"} {
+		t.Run("load after save to "+name, func(t *testing.T) {
+			t.Setenv("GH_APP_AUTH_CONFIG", filepath.Join(t.TempDir(), name))
+
+			cfg := &Config{
+				Version: "1.0",
+				GitHubApps: []GitHubApp{
+					{
+						Name:             "Test App",
+						AppID:            123456,
+						InstallationID:   789012,
+						PrivateKeySource: PrivateKeySourceKeyring,
+						Patterns:         []string{"github.com/test/"},
+						Priority:         5,
+					},
+				},
+			}
+
+			if err := cfg.Save(); err != nil {
+				t.Fatalf("Save() error: %v", err)
+			}
+
+			loaded, err := Load()
+			if err != nil {
+				t.Fatalf("Load() after Save() error: %v", err)
+			}
+			if !reflect.DeepEqual(loaded, cfg) {
+				t.Errorf("Load() after Save() = %+v, want %+v", loaded, cfg)
+			}
+		})
+	}
 }
 
 func TestAddOrUpdateApp(t *testing.T) {

@@ -60,8 +60,14 @@ func (c *Config) Save() error {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
 
-	// Save as YAML
-	data, err := yaml.Marshal(c)
+	// Save in the format the loader expects for this extension
+	var data []byte
+	var err error
+	if strings.EqualFold(filepath.Ext(configPath), ".json") {
+		data, err = json.MarshalIndent(c, "", "  ")
+	} else {
+		data, err = yaml.Marshal(c)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
